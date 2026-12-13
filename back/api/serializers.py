@@ -17,6 +17,7 @@ from .models import (
     UsuarioRutina,
     RegistroEjercicio,
     HistorialPeso,
+    MensajeContacto,
 )
 from .permissions import user_has_role
 from .nutrition_recommendations import calcular_requerimientos_nutricionales
@@ -266,7 +267,7 @@ class PerfilUsuarioSerializer(serializers.ModelSerializer):
                 getattr(self.instance, 'dias_entrenamiento', 0),
             ) or 0),
         }
-        
+
         attrs['sexo'] = attrs.get('sexo', getattr(self.instance, 'sexo', 'm'))
 
         rangos = {
@@ -294,7 +295,6 @@ class HistorialPesoSerializer(serializers.ModelSerializer):
         model = HistorialPeso
         fields = ['id_historial', 'id_usuario', 'peso', 'fecha']
         read_only_fields = ['id_historial', 'id_usuario']
-
 
 
 class EjercicioReadSerializer(serializers.ModelSerializer):
@@ -349,3 +349,37 @@ class UsuarioRutinaReadSerializer(serializers.ModelSerializer):
     class Meta:
         model = UsuarioRutina
         fields = ['id_usuario_rutina', 'motivo', 'fecha_asignacion', 'rutina']
+
+
+class ContactoSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = MensajeContacto
+        fields = [
+            'id_mensaje',
+            'id_usuario',
+            'nombre',
+            'email',
+            'asunto',
+            'mensaje',
+            'fecha_creacion',
+            'leido',
+        ]
+        read_only_fields = ['id_mensaje', 'id_usuario', 'fecha_creacion', 'leido']
+
+    def validate_nombre(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError('Ingresá tu nombre.')
+        return value
+
+    def validate_asunto(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError('Ingresá un asunto.')
+        return value
+
+    def validate_mensaje(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError('Ingresá el detalle del mensaje.')
+        return value
