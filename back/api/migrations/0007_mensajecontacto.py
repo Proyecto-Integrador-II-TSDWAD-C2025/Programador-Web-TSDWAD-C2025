@@ -6,7 +6,7 @@ import django.db.models.deletion
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('api', '0006_NOMBRE_EXACTO_DEL_ARCHIVO_ANTERIOR'),  # <-- Reemplazá por el nombre completo sin .py
+        ('api', '0006_perfilusuario_sexo_historialpeso_and_more'), 
     ]
 
     operations = [
