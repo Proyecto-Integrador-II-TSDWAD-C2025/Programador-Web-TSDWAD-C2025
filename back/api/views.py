@@ -13,6 +13,7 @@ from rest_framework.views import APIView
 from .models import (
     Comida,
     Ejercicio,
+    MensajeContacto,
     PerfilUsuario,
     Plan,
     PlanComida,
@@ -33,6 +34,7 @@ from .permissions import (
 )
 from .serializers import (
     ComidaSerializer,
+    ContactoSerializer,
     LoginSerializer,
     NutricionistaCreateSerializer,
     PerfilUsuarioSerializer,
@@ -106,6 +108,15 @@ class MeView(generics.RetrieveUpdateAPIView):
 
     def get_object(self):
         return self.request.user
+
+
+class ContactoView(generics.CreateAPIView):
+    queryset = MensajeContacto.objects.all()
+    serializer_class = ContactoSerializer
+    permission_classes = [IsAuthenticated]
+
+    def perform_create(self, serializer):
+        serializer.save(id_usuario=self.request.user)
 
 
 class PerfilView(APIView):
@@ -324,6 +335,25 @@ class UsuarioViewSet(viewsets.ModelViewSet):
             return [IsAuthenticated(), IsSelfOrAdminRole()]
 
         return [IsAuthenticated()]
+
+    def destroy(self, request, *args, **kwargs):
+        usuario_objetivo = self.get_object()
+        rol_objetivo = usuario_objetivo.id_rol
+        nombre_rol = (rol_objetivo.nombre_rol or '').strip().lower() if rol_objetivo else ''
+
+        es_admin_objetivo = (
+            usuario_objetivo.is_superuser
+            or usuario_objetivo.id_rol_id == 1
+            or nombre_rol in ('administrador', 'admin', 'administrator')
+        )
+
+        if es_admin_objetivo:
+            return Response(
+                {'detail': 'No está permitido eliminar una cuenta con rol de administrador.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        return super().destroy(request, *args, **kwargs)
 
     @action(detail=False, methods=['get'])
     def me(self, request):
