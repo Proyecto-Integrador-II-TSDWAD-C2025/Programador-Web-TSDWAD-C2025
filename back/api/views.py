@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from django.db import connection
 from django.utils import timezone
 from rest_framework import generics, status, viewsets
@@ -20,6 +22,7 @@ from .models import (
     RegistroComidaPlan,
     RegistroEjercicio,
     Rol,
+    Rutina,
     Usuario,
     UsuarioPlan,
     UsuarioRutina,
@@ -51,8 +54,15 @@ from .serializers import (
     UsuarioSerializer,
     HistorialPesoSerializer,
 )
-from .recommendations import actualizar_rutina_usuario, obtener_revision_requerida
-from .nutrition_recommendations import actualizar_plan_alimenticio_usuario
+from .recommendations import (
+    actualizar_rutina_usuario,
+    es_rutina_profesional,
+    obtener_revision_requerida,
+)
+from .nutrition_recommendations import (
+    actualizar_plan_alimenticio_usuario,
+    obtener_revision_alimentaria_requerida,
+)
 
 
 class LoginView(GenericAPIView):
@@ -493,3 +503,174 @@ class PlanComidaViewSet(viewsets.ModelViewSet):
         comidas = self.queryset.filter(id_plan=plan_id)
         serializer = PlanComidaReadSerializer(comidas, many=True, context={'request': request})
         return Response(serializer.data)
+
+
+class PerfilesRevisionView(APIView):
+    permission_classes = [IsAdminOrNutritionistRole]
+
+    def get(self, request):
+        perfiles = (
+            PerfilUsuario.objects
+            .select_related('id_usuario', 'id_usuario__id_rol')
+            .order_by('-fecha_actualizacion')
+        )
+
+        planes_prof_por_usuario = {
+            up.id_usuario_id: up
+            for up in UsuarioPlan.objects.filter(
+                estado='activo',
+                origen='profesional',
+            ).select_related('id_plan')
+        }
+
+        rutinas_por_usuario = {
+            ur.id_usuario_id: ur
+            for ur in UsuarioRutina.objects.select_related('id_rutina')
+            if es_rutina_profesional(ur)
+        }
+
+        items = []
+        for perfil in perfiles:
+            req_rutina, msg_rutina = obtener_revision_requerida(perfil)
+            req_plan, msg_plan = obtener_revision_alimentaria_requerida(perfil)
+
+            if not req_rutina and not req_plan:
+                continue
+
+            usuario = perfil.id_usuario
+            plan_prof = planes_prof_por_usuario.get(usuario.id_usuario)
+            rutina_prof = rutinas_por_usuario.get(usuario.id_usuario)
+
+            pendiente = (req_plan and plan_prof is None) or (req_rutina and rutina_prof is None)
+
+            items.append({
+                'id_usuario': usuario.id_usuario,
+                'nombre_completo': f'{usuario.nombre} {usuario.apellido}'.strip(),
+                'email': usuario.email,
+                'edad': perfil.edad,
+                'sexo': perfil.get_sexo_display(),
+                'peso_actual': str(perfil.peso_actual),
+                'peso_objetivo': str(perfil.peso_objetivo),
+                'altura_cm': perfil.altura_cm,
+                'objetivo': perfil.get_objetivo_display(),
+                'actividad': perfil.get_actividad_display(),
+                'preferencia': perfil.get_preferencia_display(),
+                'dias_entrenamiento': perfil.dias_entrenamiento,
+                'limitaciones': perfil.limitaciones or '',
+                'consideraciones_alimentarias': perfil.consideraciones_alimentarias or '',
+                'requiere_revision_rutina': req_rutina,
+                'mensaje_revision_rutina': msg_rutina,
+                'requiere_revision_plan': req_plan,
+                'mensaje_revision_plan': msg_plan,
+                'plan_asignado_id': plan_prof.id_plan_id if plan_prof else None,
+                'plan_asignado_nombre': plan_prof.id_plan.nombre_plan if plan_prof else None,
+                'rutina_asignada_id': rutina_prof.id_rutina_id if rutina_prof else None,
+                'rutina_asignada_nombre': rutina_prof.id_rutina.nombre if rutina_prof else None,
+                'pendiente': pendiente,
+            })
+
+        # Pendientes primero, ya revisados despues
+        items.sort(key=lambda x: not x['pendiente'])
+
+        planes = [
+            {
+                'id_plan': p.id_plan,
+                'nombre_plan': p.nombre_plan,
+                'calorias_objetivo': str(p.calorias_objetivo),
+                'duracion_dias': p.duracion_dias,
+            }
+            for p in Plan.objects.filter(activo=True).order_by('nombre_plan')
+        ]
+
+        rutinas = [
+            {
+                'id_rutina': r.id_rutina,
+                'nombre': r.nombre,
+                'nivel': r.get_nivel_display(),
+                'dias_por_semana': r.dias_por_semana,
+            }
+            for r in Rutina.objects.filter(activa=True).order_by('nombre')
+        ]
+
+        return Response({
+            'perfiles': items,
+            'planes': planes,
+            'rutinas': rutinas,
+        }, status=status.HTTP_200_OK)
+
+
+class AsignarRevisionProfesionalView(APIView):
+    permission_classes = [IsAdminOrNutritionistRole]
+
+    def post(self, request, usuario_id):
+        usuario = Usuario.objects.filter(id_usuario=usuario_id).first()
+        if usuario is None:
+            return Response(
+                {'detail': 'Usuario no encontrado.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        id_plan = request.data.get('id_plan')
+        id_rutina = request.data.get('id_rutina')
+        nota = (request.data.get('motivo') or '').strip()
+
+        if not id_plan and not id_rutina:
+            return Response(
+                {'detail': 'Seleccioná al menos un plan alimenticio o una rutina para asignar.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        nombre_prof = f'{request.user.nombre} {request.user.apellido}'.strip()
+        motivo_base = (
+            f'Asignación profesional: {nota}'
+            if nota
+            else f'Asignación profesional realizada por {nombre_prof}.'
+        )[:255]
+
+        if id_plan:
+            plan = Plan.objects.filter(id_plan=id_plan, activo=True).first()
+            if plan is None:
+                return Response(
+                    {'detail': 'El plan seleccionado no existe o no está activo.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            UsuarioPlan.objects.filter(
+                id_usuario=usuario,
+                estado='activo',
+            ).update(estado='inactivo')
+
+            fecha_inicio = timezone.localdate()
+            duracion = max(int(plan.duracion_dias or 1), 1)
+            fecha_fin = fecha_inicio + timedelta(days=duracion - 1)
+
+            UsuarioPlan.objects.create(
+                id_usuario=usuario,
+                id_plan=plan,
+                fecha_inicio=fecha_inicio,
+                fecha_fin=fecha_fin,
+                estado='activo',
+                origen='profesional',
+                motivo=motivo_base,
+            )
+
+        if id_rutina:
+            rutina = Rutina.objects.filter(id_rutina=id_rutina, activa=True).first()
+            if rutina is None:
+                return Response(
+                    {'detail': 'La rutina seleccionada no existe o no está activa.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            UsuarioRutina.objects.update_or_create(
+                id_usuario=usuario,
+                defaults={
+                    'id_rutina': rutina,
+                    'motivo': motivo_base,
+                },
+            )
+
+        return Response(
+            {'detail': 'Asignación profesional guardada correctamente.'},
+            status=status.HTTP_200_OK,
+        )
