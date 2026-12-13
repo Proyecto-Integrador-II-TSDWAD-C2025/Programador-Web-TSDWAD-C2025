@@ -1,5 +1,18 @@
 from .models import Rutina, UsuarioRutina
 
+PREFIJO_RUTINA_PROFESIONAL = 'asignación profesional'
+PREFIJO_RUTINA_PROFESIONAL_SIN_TILDE = 'asignacion profesional'
+
+
+def es_rutina_profesional(asignacion):
+    if asignacion is None or not asignacion.motivo:
+        return False
+    motivo = asignacion.motivo.strip().lower()
+    return (
+        motivo.startswith(PREFIJO_RUTINA_PROFESIONAL)
+        or motivo.startswith(PREFIJO_RUTINA_PROFESIONAL_SIN_TILDE)
+    )
+
 
 def obtener_revision_requerida(perfil):
     if perfil.edad < 18:
@@ -27,6 +40,12 @@ def obtener_codigo_rutina(perfil):
 
 
 def actualizar_rutina_usuario(perfil):
+    asignacion_existente = UsuarioRutina.objects.filter(
+        id_usuario=perfil.id_usuario
+    ).select_related('id_rutina').first()
+    if es_rutina_profesional(asignacion_existente):
+        return asignacion_existente, ''
+
     requiere_revision, mensaje = obtener_revision_requerida(perfil)
 
     if requiere_revision:
@@ -42,16 +61,15 @@ def actualizar_rutina_usuario(perfil):
         f'nivel de actividad {perfil.get_actividad_display().lower()} y '
         f'{perfil.dias_entrenamiento} dias disponibles por semana.'
     )
-    asignacion = UsuarioRutina.objects.filter(id_usuario=perfil.id_usuario).first()
-    if asignacion is None:
-        asignacion = UsuarioRutina.objects.create(
+    if asignacion_existente is None:
+        asignacion_existente = UsuarioRutina.objects.create(
             id_usuario=perfil.id_usuario,
             id_rutina=rutina,
             motivo=motivo,
         )
-    elif asignacion.id_rutina_id != rutina.id_rutina or asignacion.motivo != motivo:
-        asignacion.id_rutina = rutina
-        asignacion.motivo = motivo
-        asignacion.save()
+    elif asignacion_existente.id_rutina_id != rutina.id_rutina or asignacion_existente.motivo != motivo:
+        asignacion_existente.id_rutina = rutina
+        asignacion_existente.motivo = motivo
+        asignacion_existente.save()
 
-    return asignacion, ''
+    return asignacion_existente, ''
